@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JSON to Multi-Sheet Excel Converter (Cumulative Stats)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background-color: #0f172a;
+            color: #e2e8f0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            background-color: #1e293b;
+            padding: 40px;
+            border-radius: 12px;
+            border: 1px solid #334155;
+            max-width: 700px;
+            width: 100%;
+            text-align: center;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+        }
+        h1 { color: #38bdf8; font-size: 24px; margin-bottom: 16px; }
+        p { color: #94a3b8; line-height: 1.6; margin-bottom: 30px; }
+        .btn-primary {
+            background-color: #0ea5e9;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            margin: 10px;
+        }
+        .btn-primary:hover { background-color: #0284c7; }
+        .btn-success {
+            background-color: #10b981;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            margin: 10px;
+        }
+        .btn-success:hover { background-color: #059669; }
+        .btn-disabled {
+            background-color: #475569;
+            cursor: not-allowed;
+        }
+        #fileList {
+            margin-top: 20px;
+            text-align: left;
+            background-color: #0f172a;
+            padding: 15px;
+            border-radius: 8px;
+            max-height: 250px;
+            overflow-y: auto;
+            border: 1px solid #334155;
+        }
+        .file-item {
+            font-size: 14px;
+            color: #cbd5e1;
+            padding: 4px 0;
+            border-bottom: 1px solid #1e293b;
+        }
+        .file-item:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Batch Session Converter (JSON to Excel)</h1>
+        <p>Seleziona i file JSON scaricati dall'applicazione. Questo strumento genererà un file Excel unificato (un foglio per sessione) contenente le sole variabili strutturali e la progressione cumulativa degli indici statistici turno per turno.</p>
+        
+        <input type="file" id="jsonInput" multiple accept=".json" class="hidden" onchange="handleFileSelection(event)">
+        
+        <div>
+            <button class="btn-primary" onclick="document.getElementById('jsonInput').click()">1. Seleziona File JSON</button>
+            <button id="processBtn" class="btn-success btn-disabled" disabled onclick="processFilesAndDownload()">2. Scarica Excel</button>
+        </div>
+
+        <div id="statusMessage" class="mt-4 text-sm font-semibold text-emerald-400"></div>
+
+        <div id="fileList" style="display: none;"></div>
+    </div>
+
+    <script>
+        let selectedFiles = [];
+
+        const formatBool = (val) => val ? '1' : '0';
+        const formatPercent = (val) => typeof val === 'number' ? (val * 100).toFixed(2).replace('.', ',') : '0,00';
+        const formatScore = (val) => typeof val === 'number' ? val.toFixed(2).replace('.', ',') : '0,00';
+        
+        const safeDivide = (numerator, denominator) => denominator === 0 ? 0 : numerator / denominator;
+
+        const calculateCumulativeStats = (turnsSubset) => {
+            const totalTurns = turnsSubset.length;
+            if (totalTurns === 0) return { cei: 0, ttCons: 0, ttAd: 0, aut: 0, in: 0, ecPres: 0, ecAd: 0, ecDep: 0, ja: 0 };
+            
+            const classifiedTurns = turnsSubset.filter(t => t.classification);
+            const totalClassifiedTurns = classifiedTurns.length;
+            
+            const notMissedTurnsCount = classifiedTurns.filter(t => !t.missedTurn).length;
+            const ttCons = safeDivide(notMissedTurnsCount, totalClassifiedTurns);
+            const adequateTurns = classifiedTurns.filter(t => !t.classification?.isInadequate).length;
+            const ttAd = safeDivide(adequateTurns, totalClassifiedTurns);
+            const allAuditoryOnlyTurns = classifiedTurns.filter(t => t.classification?.usesOnlyAuditoryChannel);
+            const aut = safeDivide(allAuditoryOnlyTurns.filter(t => !t.missedTurn).length, allAuditoryOnlyTurns.length);
+            const in_ = safeDivide(classifiedTurns.filter(t => !t.missedTurn && t.classification?.childProvidesNewInfo).length, notMissedTurnsCount);
+            const ecPres = safeDivide(classifiedTurns.filter(t => t.eyeContact === 'yes').length, totalClassifiedTurns);
+            const ecAd = safeDivide(classifiedTurns.filter(t => t.classification?.isEyeContactAdequate).length, totalClassifiedTurns);
+            const semYes = classifiedTurns.filter(t => t.classification?.childUnderstandsSemantic === 'SI').length;
+            const semNo = classifiedTurns.filter(t => t.classification?.childUnderstandsSemantic === 'NO').length;
+            const ecDep = safeDivide(semNo, semYes + semNo);
+            const ja = safeDivide(turnsSubset.filter(t => t.focusComune).length, turnsSubset.filter(t => t.focusAttentivoNuovo).length);
+
+            let cei = 0;
+            if (totalClassifiedTurns > 0) {
+                const A = 100 - (100 - (ttCons * 100)); 
+                const B = ((A - (A * (100 - (ttAd * 100)) / 100)) + (A - (A * (100 - (aut * 100)) / 100))) / 2;
+                const C = B - ((A * (in_ * 100) / 100) / 2);
+                const D = C - (C * ((ttCons * 100) * (ecDep * 100) / 100) / 100);
+                cei = D * (ja * 100) / 100;
+            }
+
+            return { cei, ttCons, ttAd, aut, in: in_, ecPres, ecAd, ecDep, ja };
+        };
+
+        const handleFileSelection = (event) => {
+            selectedFiles = Array.from(event.target.files);
+            const fileListContainer = document.getElementById('fileList');
+            const processBtn = document.getElementById('processBtn');
+            const statusMessage = document.getElementById('statusMessage');
+            
+            fileListContainer.innerHTML = '';
+            statusMessage.textContent = '';
+
+            if (selectedFiles.length > 0) {
+                fileListContainer.style.display = 'block';
+                selectedFiles.forEach(file => {
+                    const div = document.createElement('div');
+                    div.className = 'file-item';
+                    div.textContent = `📄 ${file.name}`;
+                    fileListContainer.appendChild(div);
+                });
+                
+                processBtn.disabled = false;
+                processBtn.classList.remove('btn-disabled');
+            } else {
+                fileListContainer.style.display = 'none';
+                processBtn.disabled = true;
+                processBtn.classList.add('btn-disabled');
+            }
+        };
+
+        const readFileAsJSON = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = JSON.parse(e.target.result);
+                        resolve({ filename: file.name, data: data });
+                    } catch (err) {
+                        reject(`Errore nella lettura del file ${file.name}`);
+                    }
+                };
+                reader.onerror = () => reject(`Errore durante il caricamento di ${file.name}`);
+                reader.readAsText(file);
+            });
+        };
+
+        const sanitizeSheetName = (name) => {
+            let cleanName = name.replace(/\.json$/i, '');
+            cleanName = cleanName.replace(/[\\/*?:\[\]]/g, '_');
+            return cleanName.substring(0, 31);
+        };
+
+        const processFilesAndDownload = async () => {
+            if (selectedFiles.length === 0) return;
+            
+            const statusMessage = document.getElementById('statusMessage');
+            statusMessage.textContent = "Elaborazione in corso...";
+            statusMessage.style.color = "#38bdf8";
+
+            try {
+                if (typeof XLSX === 'undefined') {
+                    throw new Error("Libreria Excel non caricata. Verifica la connessione internet.");
+                }
+
+                const wb = XLSX.utils.book_new();
+                const readPromises = selectedFiles.map(file => readFileAsJSON(file));
+                const parsedFiles = await Promise.all(readPromises);
+
+                parsedFiles.forEach((parsedObj, index) => {
+                    const sessionData = parsedObj.data;
+                    const turns = sessionData.turns || [];
+                    
+                    const rows = turns.map((turn, i) => {
+                        const currentSubset = turns.slice(0, i + 1);
+                        const stats = calculateCumulativeStats(currentSubset);
+                        
+                        const c = turn.classification || {};
+                        
+                        return {
+                            "Turno N.": i + 1,
+                            "Classificato": turn.classification ? '1' : '0',
+                            "Focus: Nuovo": formatBool(turn.focusAttentivoNuovo),
+                            "Focus: Condiviso": formatBool(turn.focusComune),
+                            "Focus: Non Condiviso": formatBool(turn.focusNonComune),
+                            "Eye Contact": turn.eyeContact === 'yes' ? '1' : '0',
+                            "EC Adeguatezza": turn.eyeContactAdequacy === 'adequate' ? '1' : '0',
+                            "Parent Intrusion": formatBool(turn.parentIntrusion),
+                            "Sovrapposizione": formatBool(turn.overlapping),
+                            "Turno Inadeguato": formatBool(turn.turnInadequate),
+                            "Turno Mancato": formatBool(turn.missedTurn),
+                            "Nuova Info": formatBool(turn.newInformation),
+                            "Solo Uditivo": formatBool(turn.auditoryOnly),
+                            "Stato Referente": turn.referentState || 'none',
+                            "Indeciso": formatBool(turn.isUnsure),
+                            "Modalità Comm": c.communicationMode || '',
+                            "CEI (Cumulativo)": formatScore(stats.cei),
+                            "TT-CONS %": formatPercent(stats.ttCons),
+                            "TT-AD %": formatPercent(stats.ttAd),
+                            "AUT %": formatPercent(stats.aut),
+                            "INIZIATIVA %": formatPercent(stats.in),
+                            "EC-PRES %": formatPercent(stats.ecPres),
+                            "EC-AD %": formatPercent(stats.ecAd),
+                            "EC-DEP %": formatPercent(stats.ecDep),
+                            "JA %": formatPercent(stats.ja)
+                        };
+                    });
+
+                    let sheetName = sanitizeSheetName(parsedObj.filename);
+                    if (wb.SheetNames.includes(sheetName)) {
+                        sheetName = `${sheetName.substring(0, 27)}_${index}`;
+                    }
+
+                    const ws = XLSX.utils.json_to_sheet(rows);
+                    
+                    const colWidths = Object.keys(rows[0] || {}).map(() => ({wch: 16}));
+                    ws['!cols'] = colWidths;
+
+                    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+                });
+
+                const finalFilename = `Batch_Export_Cumulativo_${new Date().getTime()}.xlsx`;
+                XLSX.writeFile(wb, finalFilename);
+                
+                statusMessage.textContent = "Successo! File Excel generato correttamente.";
+                statusMessage.style.color = "#10b981";
+
+            } catch (error) {
+                console.error(error);
+                statusMessage.textContent = "Errore: " + error.message;
+                statusMessage.style.color = "#ef4444";
+            }
+        };
+    </script>
+</body>
+</html>
